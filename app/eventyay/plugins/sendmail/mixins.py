@@ -9,7 +9,7 @@ from django_scopes import scope
 
 from eventyay.base.models import CachedFile, Order, OrderPosition, Team
 from eventyay.base.models.event import SubEvent
-from eventyay.plugins.sendmail.checkin_filter import position_matches_checkin_filter
+from eventyay.plugins.sendmail.checkin_filter import position_matches_filters
 
 from .models import ComposingFor, EmailQueue, EmailQueueFilter
 
@@ -92,22 +92,28 @@ def calculate_attendee_recipient_count(event, qmf):
     orders = orders.annotate(match_pos=Exists(opq)).filter(match_pos=True).distinct()
 
     recipients_mode = qmf.recipients or "orders"
-    checkin_enabled = bool(qmf.has_filter_checkins)
-    not_checked_in = bool(qmf.not_checked_in)
-    checkin_list_ids = qmf.checkin_lists or []
+    position_filters = {
+        "product_ids": qmf.products,
+        "subevent_id": qmf.subevent,
+        "subevents_from": qmf.subevents_from,
+        "subevents_to": qmf.subevents_to,
+        "checkin_enabled": qmf.has_filter_checkins,
+        "not_checked_in": qmf.not_checked_in,
+        "checkin_list_ids": qmf.checkin_lists,
+    }
     unique_emails = set()
     with scope(event=event):
-        for order in orders.prefetch_related('all_positions__product', 'all_positions__checkins'):
+        for order in orders.prefetch_related(
+            'all_positions__product',
+            'all_positions__subevent',
+            'all_positions__addons',
+            'all_positions__checkins',
+        ):
             order_fallback_needed = False
             for pos in order.all_positions.all():
                 if pos.canceled:
                     continue
-                if not position_matches_checkin_filter(
-                    pos,
-                    enabled=checkin_enabled,
-                    not_checked_in=not_checked_in,
-                    list_ids=checkin_list_ids,
-                ):
+                if not position_matches_filters(pos, **position_filters):
                     continue
                 if pos.attendee_email:
                     unique_emails.add(pos.attendee_email.strip().lower())

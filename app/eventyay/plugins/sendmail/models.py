@@ -18,7 +18,7 @@ from eventyay.base.i18n import LazyI18nString
 from eventyay.base.operational_logging import OUTCOME_FAILURE, OUTCOME_SUCCESS, log_event
 from eventyay.base.services.mail import mail, SendMailException as MailTransportError
 from eventyay.common.exceptions import SendMailException
-from eventyay.plugins.sendmail.checkin_filter import position_matches_checkin_filter
+from eventyay.plugins.sendmail.checkin_filter import position_matches_filters
 
 
 logger = logging.getLogger(__name__)
@@ -438,15 +438,26 @@ class EmailQueue(models.Model):
             return
 
         recipients_mode = filters.recipients or "orders"
-        checkin_enabled = bool(filters.has_filter_checkins)
-        not_checked_in = bool(filters.not_checked_in)
-        checkin_list_ids = filters.checkin_lists or []
+        position_filters = {
+            "product_ids": filters.products,
+            "subevent_id": filters.subevent,
+            "subevents_from": filters.subevents_from,
+            "subevents_to": filters.subevents_to,
+            "checkin_enabled": filters.has_filter_checkins,
+            "not_checked_in": filters.not_checked_in,
+            "checkin_list_ids": filters.checkin_lists,
+        }
         with scope(event=self.event):
             orders = list(
                 Order.objects.filter(
                     pk__in=filters.orders,
                     event=self.event
-                ).prefetch_related('all_positions__product', 'all_positions__addons', 'all_positions__checkins')
+                ).prefetch_related(
+                    'all_positions__product',
+                    'all_positions__subevent',
+                    'all_positions__addons',
+                    'all_positions__checkins',
+                )
             )
 
         recipients = defaultdict(lambda: {
@@ -465,12 +476,7 @@ class EmailQueue(models.Model):
                     continue
                 if individual_positions is not None and pos.pk not in individual_positions:
                     continue
-                if recipients_mode != "individual" and not position_matches_checkin_filter(
-                    pos,
-                    enabled=checkin_enabled,
-                    not_checked_in=not_checked_in,
-                    list_ids=checkin_list_ids,
-                ):
+                if recipients_mode != "individual" and not position_matches_filters(pos, **position_filters):
                     continue
                 pos_email = (pos.attendee_email or "").strip().lower()
                 if pos_email:
@@ -487,12 +493,7 @@ class EmailQueue(models.Model):
             if recipients_mode in ("both", "orders") and order_email:
                 recipients[order_email]["orders"].add(order.pk)
                 for pos in order.all_positions.all():
-                    if pos.canceled or not position_matches_checkin_filter(
-                        pos,
-                        enabled=checkin_enabled,
-                        not_checked_in=not_checked_in,
-                        list_ids=checkin_list_ids,
-                    ):
+                    if pos.canceled or not position_matches_filters(pos, **position_filters):
                         continue
                     recipients[order_email]["positions"].add(pos.pk)
                     recipients[order_email]["products"].add(pos.product_id)
